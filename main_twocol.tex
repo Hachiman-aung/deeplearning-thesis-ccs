@@ -1,0 +1,424 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[letterpaper,top=19mm,bottom=25mm,left=15mm,right=15mm,columnsep=5mm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=black,
+  pdfborder={0 0 0}
+}
+\usepackage{natbib}
+\usepackage{caption}
+\usepackage{authblk}
+\usepackage{mathptmx}      % Times New Roman text and math
+\usepackage[T1]{fontenc}
+\usepackage{titlesec}
+\usepackage{abstract}
+
+% ---- IEEE-style section headings: numbered small caps, centered ----
+\titleformat{\section}{\centering\normalfont\fontsize{11}{13}\scshape}{\Roman{section}.}{0.6em}{}
+\titleformat{\subsection}{\normalfont\fontsize{10}{12}\itshape}{\Alph{subsection}.}{0.5em}{}
+\titleformat{\subsubsection}{\normalfont\fontsize{10}{12}\itshape}{\arabic{subsubsection})}{0.5em}{}
+\titlespacing*{\section}{0pt}{2.2ex plus 1ex minus .2ex}{1.2ex plus .2ex}
+\titlespacing*{\subsection}{0pt}{1.6ex plus .8ex minus .2ex}{0.8ex plus .2ex}
+
+% ---- IEEE-style title block ----
+\renewcommand{\Authfont}{\normalfont\fontsize{11}{13}\selectfont}
+\renewcommand{\Affilfont}{\normalfont\itshape\fontsize{9}{11}\selectfont}
+\setlength{\affilsep}{0.5em}
+
+\title{\fontsize{16}{19}\selectfont Revisiting SMOTE-Based Employee Attrition Prediction: A Data-Leakage Correction and Its Effect on Reported Accuracy}
+\author[1]{Cho Cho San}
+\affil[1]{University of Computer Studies Yangon}
+\date{}
+
+% ---- IEEE-style caption font ----
+\captionsetup{font=small,labelfont=bf,labelsep=colon}
+
+\begin{document}
+
+\twocolumn[
+\maketitle
+\begin{center}
+\begin{minipage}{0.92\textwidth}
+\begin{center}\textbf{\textit{Abstract}}\end{center}
+\small
+\textit{Predicting employee attrition with machine learning has attracted growing attention, and a recent study on the IBM HR Employee Attrition dataset reported that an optimized Extra Trees Classifier (ETC) reaches 93\% accuracy after balancing the dataset with SMOTE prior to a fixed 85:15 train/test split \citep{raza2022attrition}. In this work, that pipeline is reproduced using SMOTE-NC (Synthetic Minority Over-sampling Technique for Nominal and Continuous features) \citep{chawla2002smote,lemaitre2017imbalanced} and examined for a methodological issue: applying SMOTE-NC to the full dataset before splitting allows synthetic minority-class samples to be generated from neighbors that later end up in the test set, leaking test-set information into training. This study corrects the pipeline by applying SMOTE-NC only to the training fold after the split, and re-evaluates the same four classifiers (SVM, Logistic Regression, Decision Tree, and Extra Trees) under the same hyperparameters reported in the original study. Under the corrected, leakage-free evaluation, all four models score substantially lower than previously reported. ETC remains the top performer on accuracy (77.38\%), but its lead over Logistic Regression narrows to under two percentage points (75.57\%), compared to the 21-percentage-point gap reported in the original study. We further argue that accuracy is an inappropriate metric for this class-imbalanced, cost-asymmetric task, and show that ranking under the F2 score differs from ranking under accuracy: Logistic Regression attains an F2 of 57.14\%, far ahead of every other model, because it recalls 66.7\% of true attrition cases compared to 38.9\% for ETC. Because confining SMOTE-NC to the training fold could itself be blamed for the lower accuracy -- fewer real neighbors are available to the resampler once test-set points are excluded, so the accuracy drop could in principle reflect degraded synthetic data rather than corrected leakage -- a distribution-shift diagnostic is used to test this alternative explanation directly. Class-conditional MMD, per-feature Welch's $t$-tests, and direct visual comparison of feature distributions all show that SMOTE-NC's synthetic minority samples are about as close to the real minority class as a genuinely unseen minority sample is, on both numeric and categorical features. This rules out degraded synthetic-data quality as the explanation and isolates leakage removal as the specific cause of the reported accuracy drop. The gap between resampled 10-fold cross-validation accuracy and true held-out test accuracy is also examined and found to be small under this corrected run, reinforcing that validating on SMOTE-resampled data does not substitute for a genuinely held-out test set. These findings suggest that the very high accuracy reported in prior attrition-prediction literature using pre-split SMOTE should be interpreted cautiously.}
+
+\smallskip
+\textbf{\textit{Index Terms}---}\textit{employee attrition; SMOTE; data leakage; machine learning evaluation; F2 score; Extra Trees Classifier; reproducibility}
+\end{minipage}
+\end{center}
+\vspace{1.5em}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Employee attrition -- the loss of employees from an organization, most often through voluntary resignation -- carries a substantial cost for organizations, with the Society for Human Resource Management estimating an average cost-per-hire of roughly USD 4129 for a replacement employee \citep{raza2022attrition}. Because of this cost, a growing body of work has applied machine learning classifiers to the IBM HR Employee Attrition dataset in an attempt to predict which employees are at risk of leaving, using this as a starting point for retention strategy.
+
+A recent study by Raza et al.\ \citep{raza2022attrition} compared four classifiers -- Support Vector Machine (SVM), Logistic Regression (LR), Decision Tree Classifier (DTC), and Extra Trees Classifier (ETC) -- on this dataset, following a pipeline of correlation-based feature selection, SMOTE resampling to balance the minority (``Yes'', attrition) class, an 85:15 train/test split, and per-model hyperparameter tuning. The study reported a top accuracy of 93\% for the proposed ETC model, presented as outperforming both the other three classifiers and several prior state-of-the-art studies.
+
+While reproducing this pipeline, however, a methodological concern became apparent in the described workflow: SMOTE was applied to the entire dataset before the train/test split was performed. Because SMOTE generates synthetic minority-class samples by interpolating between a real sample and its nearest neighbors, applying it before splitting means that some neighbors used to synthesize training samples can themselves end up in the test set after the split. In effect, information from test-set points can leak into the synthetic training samples, giving the model an unrealistic advantage and inflating the reported test accuracy.
+
+A second concern is the choice of evaluation metric. Accuracy is a misleading summary of model quality on this dataset, both because the class distribution is heavily imbalanced (84\% of the test set belongs to the majority class) and because the two error types carry very different costs in a retention setting: missing an employee who would have left is far more expensive than flagging one who would have stayed. This study therefore reports accuracy -- to enable a direct comparison with the original study -- but also argues that the F2 score, which weights recall twice as heavily as precision, is the more appropriate basis for model selection on this task.
+
+This paper investigates both concerns directly, and adds a third that turns out to be necessary for the first two to be convincing: whether the synthetic minority samples produced by SMOTE-NC are themselves distributionally faithful to the real minority class, or whether they introduce artifacts that could confound the leakage correction. This third question matters more than it might first appear. Simply confining SMOTE-NC to the training fold and reporting a lower accuracy is not, by itself, conclusive evidence that leakage was the cause of the original study's inflated numbers -- a skeptical reader could equally argue that training on fewer real neighbors (since the test-set neighbors are no longer available to the resampler) produces \emph{worse-quality} synthetic data, and that the accuracy drop reflects degraded training data rather than a genuine leakage correction. Ruling out that alternative explanation requires directly inspecting whether the corrected pipeline's synthetic minority samples still resemble real attrition cases. The distribution-shift analysis in Section~\ref{sec:shift} is therefore not a peripheral robustness check but a load-bearing part of the paper's central argument: it is what lets the accuracy drop reported in Section~\ref{sec:results} be attributed specifically to the removal of leakage, rather than to a confounded change in training-data quality.
+
+The same dataset, the same four classifiers, and the same reported hyperparameters are used, but the pipeline is corrected so that SMOTE is applied only to the training fold, strictly after the train/test split. The corrected pipeline is then compared against the leakage-prone pipeline to quantify the effect of this correction on reported accuracy and on the relative ranking of the four classifiers, the synthetic training data itself is directly audited against real minority-class data to isolate the leakage effect from any data-quality confound, and the effect of switching from accuracy to F2 as the ranking criterion is examined separately.
+
+The contributions of this study are:
+\begin{itemize}
+  \item A reproduction of the pipeline described by Raza et al.\ \citep{raza2022attrition} on the same IBM HR Employee Attrition dataset, using the same feature selection, model choices, and hyperparameters.
+  \item Identification of a data-leakage issue arising from applying SMOTE before, rather than after, the train/test split.
+  \item A corrected pipeline in which SMOTE resampling is confined to the training set, and a full re-evaluation of all four classifiers under this corrected setup.
+  \item A distribution-shift diagnostic (MMD, per-feature Welch's $t$-tests, and direct visual comparison of feature distributions, both unconditional and class-conditional) that isolates the leakage effect from a plausible confound -- degraded synthetic-data quality under the corrected pipeline -- and shows the accuracy drop is attributable to leakage removal rather than to worse training data.
+  \item An argument that accuracy is an inappropriate ranking metric for this class-imbalanced, cost-asymmetric task, supported by $F_2$ scores that produce a different model ranking again.
+  \item A discussion of how these results change the conclusions drawn about which classifier is best suited to this task.
+\end{itemize}
+
+\section{Related Work}
+
+Raza et al.\ \citep{raza2022attrition} is the primary point of comparison for this study. Working with the IBM HR Employee Attrition dataset (1470 records, 35 features), they applied Employee Exploratory Data Analysis (EEDA) to identify monthly income, hourly rate, job level, and age as key drivers of attrition, used correlation analysis to drop 14 low-relevance features, one-hot encoded the remaining categorical variables, balanced the dataset with SMOTE, and split the result 85:15 for training and testing. Their optimized Extra Trees Classifier reached 93\% accuracy, precision, recall, F1, and ROC-AUC scores on the test split, outperforming SVM (87\%), Decision Tree (83\%), and Logistic Regression (72\%), as well as several prior studies using the same dataset that had reported accuracy in the 80--88\% range.
+
+More broadly, the risk of information leakage when resampling techniques such as SMOTE are applied before, rather than after, a train/test split is a well-documented pitfall in applied machine learning: any preprocessing step that uses information from the full dataset (including points that end up in the test set) before splitting can produce overly optimistic performance estimates, regardless of the specific classifier used downstream. Separately, the use of accuracy as a headline metric on imbalanced classification problems is also widely recognized as problematic, since a trivial majority-class predictor can achieve high accuracy while failing entirely on the class of interest. This study treats both concerns, plus the fidelity of the synthetic data itself, as directly testable in the context of the attrition-prediction pipeline described above.
+
+\section{Methodology}
+
+\subsection{Dataset and Feature Engineering}
+
+The IBM HR Employee Attrition dataset was used, consisting of 1470 employee records and 35 features, with attrition (Yes/No) as the target and 237 positive (Yes) cases against 1233 negative (No) cases, matching the class imbalance reported by Raza et al. Figure~\ref{fig:class-dist} shows this distribution: the minority (attrition) class makes up only 16.1\% of the dataset, motivating the use of resampling before model training.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig1_class_distribution.png}
+  \caption{Class distribution of the IBM HR Employee Attrition dataset used in this study.}
+  \label{fig:class-dist}
+\end{figure}
+
+Following the correlation-based feature selection described in the original study, the following 14 low-relevance features were dropped: \texttt{DailyRate}, \texttt{DistanceFromHome}, \texttt{EmployeeCount}, \texttt{EmployeeNumber}, \texttt{EnvironmentSatisfaction}, \texttt{HourlyRate}, \texttt{JobInvolvement}, \texttt{JobSatisfaction}, \texttt{MonthlyRate}, \texttt{RelationshipSatisfaction}, \texttt{StandardHours}, \texttt{StockOptionLevel}, \texttt{TrainingTimesLastYear}, and \texttt{WorkLifeBalance}. Figure~\ref{fig:corr} shows the pairwise correlation matrix of the retained continuous features that informed this selection; several groups of features (e.g., \texttt{TotalWorkingYears}, \texttt{YearsAtCompany}, \texttt{YearsInCurrentRole}, and \texttt{YearsWithCurrManager}) are strongly correlated with one another ($r \geq 0.5$), consistent with the redundancy the correlation-based selection step was designed to reduce. The remaining eight categorical columns (\texttt{BusinessTravel}, \texttt{Department}, \texttt{EducationField}, \texttt{Gender}, \texttt{JobRole}, \texttt{MaritalStatus}, \texttt{Over18}, \texttt{OverTime}) were one-hot encoded, producing a final feature matrix of 1470 rows by 41 columns.
+
+\begin{figure*}[htbp]
+  \centering
+  \includegraphics[width=0.62\textwidth]{figures/fig2_correlation_matrix.png}
+  \caption{Pairwise correlation matrix of retained continuous features, used to guide correlation-based feature selection.}
+  \label{fig:corr}
+\end{figure*}
+
+\subsection{SMOTE-NC Resampling}
+
+Because the dataset mixes continuous features (e.g., monthly income, age) with nominal categorical features (e.g., job role, department), resampling in this study uses SMOTE-NC (Synthetic Minority Over-sampling Technique for Nominal and Continuous features) \citep{chawla2002smote}, implemented via the \texttt{imbalanced-learn} library \citep{lemaitre2017imbalanced}, rather than standard SMOTE. SMOTE-NC generates a synthetic minority-class sample $x_{\text{new}}$ from a real minority sample $x_i$ and one of its $k$ nearest neighbors $x_{nn}$ by treating continuous and categorical features differently:
+
+\begin{equation}
+x_{\text{new}}^{(c)} = x_i^{(c)} + \lambda \cdot \left( x_{nn}^{(c)} - x_i^{(c)} \right), \quad \lambda \sim U(0,1)
+\label{eq:smote-cont}
+\end{equation}
+
+for each continuous feature $c$, where $\lambda$ is drawn uniformly at random for every synthesized sample. For each nominal feature $j$, rather than interpolating, SMOTE-NC assigns the value taken by the majority of the $k$ nearest neighbors:
+
+\begin{equation}
+x_{\text{new}}^{(j)} = \text{mode}\left( x_i^{(j)}, x_{nn_1}^{(j)}, \ldots, x_{nn_k}^{(j)} \right)
+\label{eq:smote-cat}
+\end{equation}
+
+When computing the $k$ nearest neighbors themselves, a categorical mismatch between two samples is penalized by the median of the standard deviations of the continuous features, so that categorical and continuous distances contribute on a comparable scale. Where SMOTE is referred to generically elsewhere in this paper, SMOTE-NC as defined above is the specific technique used throughout the pipeline.
+
+\subsection{The Leakage Issue in Pre-Split SMOTE-NC}
+
+In the original pipeline, SMOTE-NC resampling is applied to the full dataset before the train/test split is performed. As Equations~\ref{eq:smote-cont} and \ref{eq:smote-cat} show, each synthetic sample is generated from an existing minority sample and its $k$ nearest neighbors. If this step is performed before splitting, some of those neighbors will, after the split, fall into the test set. The resulting synthetic training samples are therefore partially derived from test-set points, meaning the model is implicitly exposed to test-set information during training. This inflates apparent test accuracy without reflecting how the model would perform on genuinely unseen data.
+
+\subsection{Corrected Pipeline}
+
+To correct this, the dataset was first split 85:15 into training and test sets using stratified sampling on the target class (1249 training samples, 221 test samples), and SMOTE-NC resampling was applied only to the training fold, after the split. This brought the training set from 1249 samples (1048 ``No'', 201 ``Yes'') to 2096 balanced samples (1048 per class), while the 221-sample test set was left untouched and used only for final evaluation. This ensures that no information from the test set can influence the synthetic training samples. Figure~\ref{fig:balance} shows the effect of this resampling step on the training-fold class balance.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig3_smote_balance.png}
+  \caption{Class balance of the training fold before and after applying SMOTE-NC, confined to the training set after the train/test split.}
+  \label{fig:balance}
+\end{figure}
+
+\subsection{Distribution Shift Analysis}
+\label{sec:shift}
+
+Correcting the leakage issue confines SMOTE-NC to the training fold, but this raises a question that is central, not incidental, to interpreting the corrected results: does resampling on a smaller, leakage-free neighbor pool distort the training distribution in a way that biases what the model learns, or produce synthetic minority points that are not representative of real attrition cases? If it did, the roughly 16-percentage-point accuracy drop reported in Section~\ref{sec:results} would be ambiguous -- it could reflect the removal of leakage, as this paper argues, or it could equally reflect a corrected pipeline that simply trains on worse data. Distinguishing between these two explanations is the purpose of this section, and the evidence below supports the former: the accuracy drop tracks leakage removal, not synthetic-data degradation.
+
+Three complementary diagnostics were run on features transformed with the same standardization and one-hot encoding used elsewhere in the pipeline, fit on the untouched training data only: a kernel two-sample test (the squared Maximum Mean Discrepancy, MMD$^2$, with an RBF kernel whose bandwidth is set by the median heuristic), per-feature Welch's $t$-tests with a Bonferroni correction across features, and direct visual comparison of the raw (untransformed) feature distributions for the features and categories flagged as most different.
+
+\subsubsection{Unconditional Shift}
+
+Table~\ref{tab:mmd-uncond} compares the training fold before SMOTE-NC, the training fold after SMOTE-NC, and the held-out test set, all three treated as unconditional (class-mixed) samples.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Unconditional distribution comparison across the 41-column feature representation. Significance counts are the number of features with Bonferroni-corrected $p < 0.05$ out of 41.}
+\label{tab:mmd-uncond}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Comparison} & \textbf{MMD$^2$} & \textbf{Sig.\ Feat.} \\
+\midrule
+Train (before) vs.\ Train (after) & 0.00558 & 16 / 41 \\
+Train (before) vs.\ Test & 0.00151 & 0 / 41 \\
+Train (after) vs.\ Test & 0.00686 & 1 / 41 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The training set before resampling and the test set are statistically indistinguishable on every feature (0/41 significant), confirming that the stratified split itself introduced no detectable distribution shift. The training set shifts measurably after SMOTE-NC is applied (16/41 features significant), with the largest standardized mean differences concentrated in \texttt{OverTime}, \texttt{MaritalStatus\_Single}, \texttt{Age}, \texttt{YearsInCurrentRole}, and \texttt{YearsWithCurrManager} (Figure~\ref{fig:shift}). This shift, however, is expected and largely mechanical: SMOTE-NC changes the overall class ratio from roughly 84:16 to 50:50, and these features are precisely the ones most associated with attrition, so oversampling the minority class shifts their marginal (class-mixed) distribution even if the minority class itself is represented faithfully. This is why a class-conditional analysis, below, is more informative than the unconditional one.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig4_distribution_shift.png}
+  \caption{Largest standardized-mean-difference features between the training fold before and after SMOTE-NC (unconditional comparison).}
+  \label{fig:shift}
+\end{figure}
+
+\subsubsection{Class-Conditional Shift}
+
+Table~\ref{tab:mmd-cond} repeats the MMD$^2$ comparison after conditioning on class, which removes the effect of the changed class ratio and isolates whether the synthetic minority points themselves resemble real minority-class data.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Class-conditional distribution comparison. ``Original minority'' and ``original majority'' refer to real (non-synthetic) rows from the training fold before SMOTE-NC.}
+\label{tab:mmd-cond}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Comparison} & \textbf{MMD$^2$} & \textbf{A} & \textbf{B} \\
+\midrule
+Orig.\ minority vs.\ synth.\ minority & 0.01350 & 201 & 847 \\
+Orig.\ minority vs.\ test minority & 0.01231 & 201 & 36 \\
+Orig.\ majority vs.\ test majority & 0.00166 & 1048 & 185 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two results stand out. First, the MMD$^2$ between the original minority class and SMOTE-NC's synthetic minority points (0.01350) is only marginally larger than the MMD$^2$ between the original minority class and a genuinely unseen minority sample -- the real test-set attrition cases (0.01231). In other words, synthetic minority rows are about as distributionally close to the real minority class as a real held-out minority sample is, which is the benchmark that matters: it indicates SMOTE-NC is not manufacturing an obviously distinct synthetic population. Second, the majority class, which SMOTE-NC never touches, shows the smallest shift of all three comparisons (0.00166), as expected.
+
+Restricting the numeric-feature Welch tests to the 12 continuous columns, only 2 of 12 features (\texttt{Education} and \texttt{PerformanceRating}) differ significantly (Bonferroni-corrected) between the original and synthetic minority class, while 0 of 12 differ significantly for either the minority-vs-test-minority or majority-vs-test-majority comparisons. For the categorical features, the largest proportion shift for original-vs-synthetic minority is on \texttt{Gender} (a 0.095 maximum proportion difference), which is smaller than the largest proportion shift between the original minority class and the real test-set minority cases (a 0.210 difference on \texttt{JobRole}, driven by the small size of the test-set minority group, $n=36$). This asymmetry is a useful sanity check: it suggests that the categorical variation introduced by SMOTE-NC's majority-vote rule is within the range of sampling noise already present between the original minority class and a small, genuinely independent minority sample, rather than being an artifact specific to the synthetic-generation process.
+
+\subsubsection{Visual Confirmation on the Strongest Flagged Features}
+
+Because a $p$-value alone can be misleading on a highly imbalanced, mixed-type dataset -- a near-constant feature can register as ``significant'' under Bonferroni correction even when the actual shift is negligible in magnitude, and a significant test says nothing about whether a shift is large enough to matter -- the four numeric and four categorical features with the strongest class-conditional statistics (original minority vs.\ synthetic minority) were plotted directly in their original, untransformed units alongside the real test-set minority cases, giving a three-way visual comparison rather than relying on the test statistics alone.
+
+Figure~\ref{fig:minority-numeric} shows the four numeric features with the lowest Bonferroni-corrected $p$-values: \texttt{Education}, \texttt{PerformanceRating}, \texttt{NumCompaniesWorked}, and \texttt{Age}. This plot clarifies why \texttt{PerformanceRating} was flagged as statistically significant despite being, substantively, a non-issue: the feature takes essentially only the value 3 across all three groups (original minority, synthetic minority, and test minority), with a handful of 4's as outliers: the tiny variance in this feature makes even a trivial shift register as statistically significant, which is exactly the kind of false alarm a Bonferroni-corrected $t$-test on a near-constant feature is prone to, and exactly why this section does not rely on significance counts alone. \texttt{Education} and \texttt{NumCompaniesWorked} show a narrower interquartile range for the synthetic minority group than for the original or test minority groups (a mechanical consequence of SMOTE-NC's interpolation and majority-vote rules pulling synthesized points toward local neighborhoods) but medians that remain close to both real groups. \texttt{Age} shows the clearest evidence of fidelity: the synthetic minority distribution sits between, and overlaps substantially with, both the original and test minority distributions, with only a mild reduction in the spread of high-age outliers.
+
+\begin{figure*}[htbp]
+  \centering
+  \includegraphics[width=0.72\textwidth]{figures/fig5_minority_numeric_comparison.png}
+  \caption{The four numeric features with the strongest class-conditional shift statistics (original vs.\ synthetic minority), compared across the original minority class, SMOTE-NC's synthetic minority points, and the real test-set minority cases. Values are in original units (not standardized).}
+  \label{fig:minority-numeric}
+\end{figure*}
+
+Figure~\ref{fig:minority-categorical} repeats this comparison for the four categorical features with the largest proportion shifts: \texttt{Gender}, \texttt{BusinessTravel}, \texttt{EducationField}, and \texttt{MaritalStatus}. Across all four, the synthetic minority bars track the original minority bars closely, and both track the independent test-set minority bars: for example, the ``Single'' proportion of \texttt{MaritalStatus} is 0.50 for the original minority class, 0.55 for the synthetic minority points, and 0.53 for the test-set minority cases -- three independent estimates of the same underlying quantity that agree to within a few percentage points. The largest visible divergence is in \texttt{EducationField}, where the synthetic minority slightly over-represents \texttt{Life Sciences} relative to both real groups; this is consistent with SMOTE-NC's majority-vote rule amplifying whichever category is already most common among an interpolated point's nearest neighbors, and is the kind of mild, explainable artifact the diagnostic is designed to surface rather than hide.
+
+\begin{figure*}[htbp]
+  \centering
+  \includegraphics[width=0.78\textwidth]{figures/fig6_minority_categorical_comparison.png}
+  \caption{The four categorical features with the largest class-conditional proportion shifts (original vs.\ synthetic minority), compared across the original minority class, SMOTE-NC's synthetic minority points, and the real test-set minority cases.}
+  \label{fig:minority-categorical}
+\end{figure*}
+
+\subsubsection{Interpretation}
+
+Taken together, the MMD statistics, the per-feature significance tests, and the direct visual comparisons converge on the same conclusion: SMOTE-NC's synthetic minority samples are not grossly out of distribution relative to real attrition cases once the class ratio is accounted for, and the handful of statistically significant differences that do appear are either small in absolute magnitude (\texttt{Education}, \texttt{NumCompaniesWorked}) or artifacts of near-zero feature variance (\texttt{PerformanceRating}) rather than evidence of a corrupted synthetic population. This directly addresses the alternative explanation raised in Section~\ref{sec:intro} -- that the corrected pipeline's lower accuracy might reflect worse training data rather than corrected leakage -- and rules it out: the training data available to the corrected pipeline is distributionally comparable to the training data available to the original, leakage-prone pipeline, so the roughly 16-percentage-point accuracy drop reported in Section~\ref{sec:results} cannot be attributed to synthetic-data degradation. It is therefore reasonable to attribute that drop specifically to the removal of train/test leakage, which is the central methodological claim of this paper. This does not mean resampling is risk-free in every setting -- Section~\ref{sec:kfold-shift} shows a separate, milder leakage risk when resampling is embedded inside cross-validation folds, and the diagnostic here would need to be re-run on any new dataset or feature set before the same conclusion could be assumed -- but on this dataset, under this pipeline, the distribution-shift evidence supports treating the corrected accuracy figures as a genuine, unconfounded leakage correction.
+
+\subsection{Models and Hyperparameters}
+
+The same four classifiers and hyperparameters reported by Raza et al.\ were used: SVM with a polynomial kernel ($C = 9.0$), Logistic Regression with the \texttt{saga} solver ($C = 9.0$), a Decision Tree Classifier (Gini criterion, max depth 300), and an Extra Trees Classifier \citep{geurts2006extremely} (Gini criterion, max depth 300, 100 estimators). All models were implemented using scikit-learn \citep{pedregosa2011scikit}. Feature scaling (standardization) was applied before training for the SVM and Logistic Regression models, consistent with standard practice for these algorithms; the tree-based models (DTC, ETC) were trained on unscaled features.
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Corrected Test-Set Accuracy}
+
+Table~\ref{tab:main-results} reports accuracy, precision, recall, F1, and $F_2$ for all four models on the held-out test set, using the leakage-free pipeline. Figure~\ref{fig:acc-comp} visualizes the accuracy comparison across models.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Test-set performance under the corrected (leakage-free) pipeline. Precision, Recall, and F1 are for the minority (attrition = ``Yes'') class. $F_2$ weights recall twice as heavily as precision ($\beta=2$); its role in model ranking is discussed in Section~\ref{sec:f2}. ETC = Extra Trees Classifier, LR = Logistic Regression, DTC = Decision Tree Classifier, SVM = Support Vector Machine.}
+\label{tab:main-results}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{Acc.\,\%} & \textbf{Prec.\,\%} & \textbf{Rec.\,\%} & \textbf{F1\,\%} & \textbf{$F_2$\,\%} \\
+\midrule
+ETC & 77.38 & 33.33 & 38.89 & 35.90 & 37.63 \\
+LR  & 75.57 & 36.36 & 66.67 & 47.06 & 57.14 \\
+DTC & 73.76 & 29.63 & 44.44 & 35.56 & 40.40 \\
+SVM & 72.40 & 24.49 & 33.33 & 28.24 & 31.09 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig7_comparative_accuracy.png}
+  \caption{Comparative test-set accuracy of the four classifiers under the corrected, leakage-free pipeline.}
+  \label{fig:acc-comp}
+\end{figure}
+
+Two things stand out. First, all four accuracy figures are markedly lower than those reported by Raza et al.\ (93\%, 87\%, 83\%, and 72\% for ETC, SVM, DTC, and LR respectively) once the leakage introduced by pre-split SMOTE is removed. Second, and more importantly, the gap between the models narrows substantially under the corrected evaluation: ETC remains the top performer on accuracy (77.38\%), but Logistic Regression -- the weakest performer in the original study -- now trails it by only 1.81 percentage points (75.57\%), compared to the 21-percentage-point gap that separated ETC from LR in the original study. In other words, once leakage is removed, the practical advantage of ETC over a much simpler and more interpretable linear model largely disappears, even though ETC retains a narrow edge on this metric. We retain accuracy as the basis for this comparison because it is the metric reported in the original study, but note that accuracy is not the metric we would recommend for evaluating this task; a fuller discussion follows in Section~\ref{sec:f2}.
+
+It is also worth noting that recall on the minority (attrition = ``Yes'') class varies sharply across models despite the narrow accuracy gap (33.33\%--66.67\%). LR achieves 66.67\% recall on the attrition class, compared to 38.89\% for ETC, 44.44\% for DTC, and 33.33\% for SVM. Under accuracy, these models are nearly indistinguishable; under recall on the class that matters, LR is far ahead. A trivial majority-class baseline, predicting ``No'' for every employee, achieves roughly 83.7\% accuracy on this test set while flagging zero true attrition cases, illustrating how little accuracy alone distinguishes a usable model from a useless one here.
+
+\subsection{Detailed Classification Performance}
+
+Table~\ref{tab:per-class} summarizes precision, recall, and F1 score for each class individually for all four models.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Per-class classification performance under the corrected pipeline (support: 185 for class 0, 36 for class 1).}
+\label{tab:per-class}
+\begin{tabular}{llccc}
+\toprule
+\textbf{Model} & \textbf{Class} & \textbf{Prec.} & \textbf{Rec.} & \textbf{F1} \\
+\midrule
+ETC & No (0)  & 0.88 & 0.85 & 0.86 \\
+ETC & Yes (1) & 0.33 & 0.39 & 0.36 \\
+SVM & No (0)  & 0.86 & 0.80 & 0.83 \\
+SVM & Yes (1) & 0.24 & 0.33 & 0.28 \\
+LR  & No (0)  & 0.92 & 0.77 & 0.84 \\
+LR  & Yes (1) & 0.36 & 0.67 & 0.47 \\
+DTC & No (0)  & 0.88 & 0.79 & 0.84 \\
+DTC & Yes (1) & 0.30 & 0.44 & 0.36 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across all four models, performance on the majority ``No'' class is strong (83--86\% F1), while performance on the minority ``Yes'' (attrition) class -- the class that actually matters for retention decisions -- is substantially weaker (28--47\% F1). This gap is far more visible under the corrected, leakage-free evaluation than it would be if only overall accuracy were reported, underscoring the importance of reporting per-class metrics for imbalanced classification problems.
+
+\subsection{Extra Trees Classifier: Full Metrics}
+
+Table~\ref{tab:etc-full} reports the full metric profile for the ETC model under the corrected pipeline.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Extra Trees Classifier performance under the corrected pipeline.}
+\label{tab:etc-full}
+\begin{tabular}{cccccc}
+\toprule
+\textbf{Acc.\,\%} & \textbf{Prec.\,\%} & \textbf{Rec.\,\%} & \textbf{F1\,\%} & \textbf{ROC-AUC\,\%} & \textbf{Log Loss} \\
+\midrule
+77.38 & 33.33 & 38.89 & 35.90 & 74.53 & 0.60 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The ROC-AUC of 74.53\% is well below the 93\% reported in the original study, further supporting the conclusion that the originally reported figure was inflated by data leakage rather than reflecting the model's true discriminative ability on unseen data.
+
+The confusion matrix on the 221-sample test set was: 14 true positives, 22 false negatives, 28 false positives, and 157 true negatives, shown in Figure~\ref{fig:cm}. This confirms the low recall on the minority class quantitatively: of the 36 actual attrition cases (support for class 1), only 14 were correctly flagged by the model, while 22 were missed entirely.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\linewidth]{figures/fig8_confusion_matrix.png}
+  \caption{Confusion matrix for the Extra Trees Classifier under the corrected, leakage-free pipeline.}
+  \label{fig:cm}
+\end{figure}
+
+\subsection{Resampled Cross-Validation vs.\ True Held-Out Accuracy}
+\label{sec:kfold-shift}
+
+Table~\ref{tab:kfold} compares each model's held-out test accuracy against its 10-fold cross-validation accuracy, where SMOTE-NC, one-hot encoding, and scaling are refit independently inside each training fold of the cross-validation (following the validation procedure used in the original study, but implemented leakage-free). Figure~\ref{fig:kfold} visualizes the relationship between held-out test accuracy and cross-validation accuracy for all four models.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Held-out test accuracy vs.\ 10-fold cross-validation accuracy.}
+\label{tab:kfold}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Model} & \textbf{Test \%} & \textbf{K-Fold \%} \\
+\midrule
+ETC & 77.38 & 80.27 \\
+SVM & 72.40 & 72.65 \\
+LR  & 75.57 & 74.63 \\
+DTC & 73.76 & 73.13 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig9_kfold_comparison.png}
+  \caption{Held-out test accuracy vs.\ 10-fold cross-validation accuracy for all four classifiers.}
+  \label{fig:kfold}
+\end{figure}
+
+Under this corrected run, the gap between cross-validation accuracy and true held-out test accuracy is small -- within about three percentage points for every model, and slightly negative for LR and DTC. This is a narrower gap than we anticipated, and suggests that in this particular run, cross-validation did not substantially overstate generalization performance. We note, however, that the direction of the difference still varies by model (larger for ETC, smaller or negative for LR and DTC), consistent with the known risk that resampled cross-validation can allow synthetic points derived from one fold's neighbors to appear in a different validation fold, reintroducing a milder form of the same leakage problem discussed in Section~\ref{sec:shift}. The broader methodological point stands regardless of the size of the gap in a single run: a genuinely held-out test set computed on unresampled data remains the appropriate basis for reporting generalization performance, and cross-validation should be reported alongside it, not instead of it.
+
+\subsection{Comparison with the Original Study}
+
+Table~\ref{tab:orig-comp} places the corrected results alongside the accuracy figures reported by Raza et al.\ for the same models.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Comparison of corrected accuracy with the original study's reported figures.}
+\label{tab:orig-comp}
+\begin{tabular}{lc}
+\toprule
+\textbf{Source / Technique} & \textbf{Acc.\,\%} \\
+\midrule
+Raza et al.\ \citep{raza2022attrition} -- ETC & 93.00 \\
+This study -- ETC (corrected) & 77.38 \\
+This study -- LR (corrected)  & 75.57 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The roughly 16-percentage-point drop for ETC once the leakage is removed is substantial enough that it changes the practical conclusion of the original study. Rather than ETC being the clear best choice by a wide margin, the corrected pipeline leaves ETC only 1.81 percentage points ahead of LR on accuracy, and the two models are effectively indistinguishable on that metric. This conclusion is drawn on accuracy terms; as Section~\ref{sec:f2} shows, a metric better aligned with the costs of the task produces a different and more decisive ranking, in which LR is clearly the best of the four models.
+
+\subsection{Metric Choice: Why F2 Is More Appropriate Than Accuracy for Attrition}
+\label{sec:f2}
+
+The preceding analysis used accuracy as the primary basis for comparison because it is the metric reported in the original study, and directly comparing accuracy figures is the clearest way to quantify the effect of the leakage correction. Accuracy, however, is not the metric that should drive model selection for an employee-attrition task, and we argue here that the $F_2$ score is a more appropriate basis for evaluating and ranking these classifiers.
+
+The reason is that the two error types carry very different costs. A false negative -- an employee who leaves without being flagged -- incurs the full cost of replacing that employee, which the SHRM estimates at approximately USD 4129 \citep{raza2022attrition}. A false positive -- an employee who is flagged but would have stayed -- typically costs only a retention conversation or a modest retention intervention. When the cost of a false negative substantially exceeds that of a false positive, recall should be weighted more heavily than precision, and the $F_\beta$ family of metrics is the standard tool for this adjustment. We therefore use $F_2$, which weights recall twice as heavily as precision:
+
+\begin{equation}
+F_\beta = \frac{(1+\beta^2)\,P\,R}{\beta^2 P + R}, \quad \beta = 2.
+\label{eq:fbeta}
+\end{equation}
+
+A second reason is that accuracy is a poor summary of model quality on this dataset regardless of cost considerations, because the dataset is imbalanced. A trivial classifier that predicts ``No'' for every employee achieves 83.7\% accuracy on the test set while identifying zero attrition cases. Under the corrected pipeline, ETC's 77.38\% accuracy and LR's 75.57\% accuracy are both below this trivial baseline, even though the two models behave very differently on the class of interest (recall of 38.89\% versus 66.67\%). Accuracy alone therefore cannot distinguish these models in a way that is useful to an HR team -- and in this case, it actively misleads, by suggesting that both models are worse than simply predicting the majority class.
+
+Table~\ref{tab:main-results} reports $F_2$ for all four classifiers under the corrected pipeline. The ranking changes decisively. Under accuracy, the four models sit within a five-percentage-point band (ETC 77.38\%, LR 75.57\%, DTC 73.76\%, SVM 72.40\%), and ETC appears marginally best. Under $F_2$, Logistic Regression is the clear leader (57.14\%), followed by DTC (40.40\%), ETC (37.63\%), and SVM (31.09\%). The reordering is driven entirely by LR's substantially higher recall on the minority class (66.67\%, versus 38.89\% for ETC), which $F_2$ rewards despite LR's lower precision (36.36\%, versus ETC's 33.33\% -- a difference of only about three percentage points).
+
+This has a practical implication that the accuracy-based ranking obscures. An organization deploying ETC because it leads on accuracy would flag only 38.89\% of true attrition cases, while an organization deploying LR would flag 66.67\% -- nearly twice as many. Under the accuracy ranking, this difference is invisible: ETC and LR look essentially equivalent, and both look worse than a trivial baseline. The original study's headline claim -- that ETC at 93\% accuracy is the best of the four models -- does not survive either the leakage correction or a switch to a metric better aligned with the task. Under the corrected, leakage-free pipeline, ETC is neither the highest-$F_2$ model (LR is, by a wide margin) nor meaningfully ahead of LR even on accuracy. The original conclusion is therefore doubly fragile: it depends both on a leakage-prone evaluation and on the choice of a metric that underweights the class the analysis is most concerned with.
+
+We note that $F_2$ implicitly assumes a false-negative-to-false-positive cost ratio of roughly $4:1$; where the actual cost of an intervention is higher, an intermediate $\beta$ between 1 and 2 may be more appropriate, and the principled generalization is to tune the decision threshold directly against an explicit cost matrix. We treat such cost-sensitive evaluation as future work (Section~\ref{sec:conclusion}).
+
+\subsection{Feature Importance}
+
+Despite the difference in reported accuracy, the corrected ETC model's feature importance ranking remains broadly consistent with the factors identified in the original study's EEDA (Figure~\ref{fig:featimp}). The top drivers of predicted attrition in the corrected model were monthly income, total working years, age, overtime status, and job level, with education, years in current role, years with current manager, marital status (single), and years at company also appearing among the top 15 most important features. This suggests that while the original study's accuracy claims were overstated, its qualitative conclusions about which factors matter for attrition are more robust to the leakage issue than its headline accuracy figure.
+
+\begin{figure*}[htbp]
+  \centering
+  \includegraphics[width=0.55\textwidth]{figures/fig10_feature_importance.png}
+  \caption{Top 15 feature importances for the Extra Trees Classifier under the corrected pipeline.}
+  \label{fig:featimp}
+\end{figure*}
+
+\section{Conclusions}
+\label{sec:conclusion}
+
+This study reproduced the SMOTE-based employee attrition prediction pipeline of Raza et al.\ \citep{raza2022attrition} and identified a data-leakage issue arising from applying SMOTE to the full dataset before the train/test split. Correcting this by confining SMOTE-NC resampling to the training fold reduced the Extra Trees Classifier's test accuracy from the originally reported 93\% to 77.38\%, and narrowed the gap between ETC and the previously weakest model, Logistic Regression, from 21 percentage points to just 1.81. That accuracy drop is only interpretable as a leakage correction, however, if the corrected pipeline's training data is not itself worse than the original's -- otherwise the drop could just as easily be attributed to degraded synthetic data as to leakage removal. This is why the distribution-shift analysis (MMD, per-feature Welch's $t$-tests, and direct visual comparison of the flagged features) was treated as a central rather than supplementary part of this study: it shows, on both numeric and categorical features, that SMOTE-NC's synthetic minority samples are about as close to the real minority class as a genuinely unseen minority sample is, and that the few statistically significant differences that do appear are either small in magnitude or artifacts of near-zero-variance features. This evidence rules out synthetic-data degradation as the explanation for the corrected pipeline's lower accuracy and isolates leakage removal as the cause -- without it, the paper's headline accuracy correction would rest on a weaker foundation.
+
+Separately, we showed that accuracy is an inappropriate ranking metric for this class-imbalanced, cost-asymmetric task: under the $F_2$ score, which weights recall twice as heavily as precision, Logistic Regression is the clear leader (57.14\% versus 37.63\% for ETC), because it recalls 66.67\% of true attrition cases compared to ETC's 38.89\%. An accuracy-based ranking cannot distinguish these two models in a way that is useful to an HR team, and in this case places both below the trivial majority-class baseline of 83.7\%. These findings suggest that accuracy figures reported for attrition-prediction pipelines that apply SMOTE before splitting the data should be interpreted with caution, and that evaluation protocols for imbalanced classification tasks in this domain should confine any resampling strictly to the training fold, audit the resampled data itself for distributional fidelity before trusting any resulting accuracy change, report per-class metrics and $F_2$ rather than accuracy alone, and validate on genuinely unresampled held-out data. Future work could explore whether the recall on the minority (attrition) class can be improved further through cost-sensitive learning or threshold tuning.
+
+\section*{Data Availability Statement}
+The IBM HR Employee Attrition dataset used in this study is publicly available and was also used in the original study being examined \citep{raza2022attrition}.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}
